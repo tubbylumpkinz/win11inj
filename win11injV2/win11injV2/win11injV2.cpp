@@ -280,7 +280,7 @@ bool ManualInjectDLL(DWORD pid, const std::vector<std::wstring>& dllPaths) {
                 NULL, 0, NULL);
             if (hThread) {
                 LogDebug(L"Created thread for %s at %p", dllPath.c_str(), entryPoint);
-                DWORD waitResult = WaitForSingleObject(hThread, 5000); // 5 second timeout
+                DWORD waitResult = WaitForSingleObject(hThread, 5000); 
                 if (waitResult == WAIT_TIMEOUT) {
                     LogDebug(L"Thread timeout for %s - terminating", dllPath.c_str());
                     TerminateThread(hThread, 0);
@@ -299,7 +299,7 @@ bool ManualInjectDLL(DWORD pid, const std::vector<std::wstring>& dllPaths) {
     }
 
     for (auto base : remoteBases) {
-        // Memory is left allocated in target process
+       
     }
     CloseHandle(hProcess);
     return !remoteBases.empty();
