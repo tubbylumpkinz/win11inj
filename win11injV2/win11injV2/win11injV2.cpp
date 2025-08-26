@@ -203,9 +203,17 @@ bool ManualInjectDLL(DWORD pid, const std::vector<std::wstring>& dllPaths) {
                         if (relocData[i] >> 12 == IMAGE_REL_BASED_HIGHLOW) {
                             DWORD* address = (DWORD*)((BYTE*)remoteBase + reloc->VirtualAddress + (relocData[i] & 0xFFF));
                             DWORD value;
-                            ReadProcessMemory(hProcess, address, &value, sizeof(DWORD), NULL);
+                            SIZE_T bytesRead;
+                            if (!ReadProcessMemory(hProcess, address, &value, sizeof(DWORD), &bytesRead) || bytesRead != sizeof(DWORD)) {
+                                LogDebug(L"Failed to read memory for relocation at %p. Error: %d", address, GetLastError());
+                                continue;
+                            }
                             value += (DWORD)delta;
-                            WriteProcessMemory(hProcess, address, &value, sizeof(DWORD), NULL);
+                            SIZE_T bytesWritten;
+                            if (!WriteProcessMemory(hProcess, address, &value, sizeof(DWORD), &bytesWritten) || bytesWritten != sizeof(DWORD)) {
+                                LogDebug(L"Failed to write memory for relocation at %p. Error: %d", address, GetLastError());
+                                continue;
+                            }
                             relocCount++;
                         }
                     }
@@ -233,7 +241,12 @@ bool ManualInjectDLL(DWORD pid, const std::vector<std::wstring>& dllPaths) {
                 PIMAGE_THUNK_DATA thunk = (PIMAGE_THUNK_DATA)((BYTE*)remoteBase + importDesc->FirstThunk);
                 BYTE* thunkBuffer = new BYTE[sizeof(IMAGE_THUNK_DATA)];
                 while (true) {
-                    ReadProcessMemory(hProcess, thunk, thunkBuffer, sizeof(IMAGE_THUNK_DATA), NULL);
+                    SIZE_T bytesRead;
+                    if (!ReadProcessMemory(hProcess, thunk, thunkBuffer, sizeof(IMAGE_THUNK_DATA), &bytesRead) || bytesRead != sizeof(IMAGE_THUNK_DATA)) {
+                        LogDebug(L"Failed to read IAT thunk at %p. Error: %d", thunk, GetLastError());
+                        break;
+                    }
+
                     PIMAGE_THUNK_DATA localThunk = (PIMAGE_THUNK_DATA)thunkBuffer;
                     if (!localThunk->u1.AddressOfData) break;
 
@@ -244,7 +257,11 @@ bool ManualInjectDLL(DWORD pid, const std::vector<std::wstring>& dllPaths) {
                         PIMAGE_IMPORT_BY_NAME import = (PIMAGE_IMPORT_BY_NAME)((BYTE*)mapData.lpBase + localThunk->u1.AddressOfData);
                         localThunk->u1.Function = (DWORD64)GetProcAddress(hModule, import->Name);
                     }
-                    WriteProcessMemory(hProcess, thunk, localThunk, sizeof(IMAGE_THUNK_DATA), NULL);
+
+                    SIZE_T bytesWritten;
+                    if (!WriteProcessMemory(hProcess, thunk, localThunk, sizeof(IMAGE_THUNK_DATA), &bytesWritten) || bytesWritten != sizeof(IMAGE_THUNK_DATA)) {
+                        LogDebug(L"Failed to write IAT thunk at %p. Error: %d", thunk, GetLastError());
+                    }
                     importCount++;
                     thunk++;
                 }
@@ -268,8 +285,10 @@ bool ManualInjectDLL(DWORD pid, const std::vector<std::wstring>& dllPaths) {
             }
 
             DWORD oldProtect;
-            VirtualProtectEx(hProcess, (BYTE*)remoteBase + section[i].VirtualAddress,
-                section[i].SizeOfRawData, protect, &oldProtect);
+            if (!VirtualProtectEx(hProcess, (BYTE*)remoteBase + section[i].VirtualAddress,
+                section[i].SizeOfRawData, protect, &oldProtect)) {
+                LogDebug(L"Failed to set memory protection for section %d (%S). Error: %d", i, section[i].Name, GetLastError());
+            }
         }
 
         DWORD entryPointRVA = ntHeaders->OptionalHeader.AddressOfEntryPoint;
@@ -280,7 +299,7 @@ bool ManualInjectDLL(DWORD pid, const std::vector<std::wstring>& dllPaths) {
                 NULL, 0, NULL);
             if (hThread) {
                 LogDebug(L"Created thread for %s at %p", dllPath.c_str(), entryPoint);
-                DWORD waitResult = WaitForSingleObject(hThread, 5000); 
+                DWORD waitResult = WaitForSingleObject(hThread, 5000);
                 if (waitResult == WAIT_TIMEOUT) {
                     LogDebug(L"Thread timeout for %s - terminating", dllPath.c_str());
                     TerminateThread(hThread, 0);
@@ -299,7 +318,10 @@ bool ManualInjectDLL(DWORD pid, const std::vector<std::wstring>& dllPaths) {
     }
 
     for (auto base : remoteBases) {
-       
+        if (base) {
+            VirtualFreeEx(hProcess, base, 0, MEM_RELEASE);
+            LogDebug(L"Freed injected memory at %p", base);
+        }
     }
     CloseHandle(hProcess);
     return !remoteBases.empty();
